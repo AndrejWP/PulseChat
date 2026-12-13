@@ -59,6 +59,7 @@ export interface SendMessagePayload {
 }
 
 export interface SendMessageAck {
+  code?: 'CONTENT_CONFLICT';
   ok: boolean;
   message?: Message;
   deduplicated?: boolean;
@@ -87,6 +88,7 @@ export interface ChatDetailsChangedEvent {
 export interface PendingMessage extends Message {
   clientMessageId: string;
   deliveryStatus: 'sending' | 'failed';
+  contentConflict?: boolean;
 }
 
 export type VisibleMessage = Message | PendingMessage;

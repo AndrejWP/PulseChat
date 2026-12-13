@@ -18,7 +18,7 @@ import { WebsocketExceptionFilter } from '../common/filters/websocket-exception.
 import { AuthUser } from '../common/interfaces/auth-user.interface';
 import { ChatRoomDto } from '../messages/dto/chat-room.dto';
 import { SendMessageDto } from '../messages/dto/send-message.dto';
-import { MessagesService } from '../messages/messages.service';
+import { MessageContentConflict, MessagesService } from '../messages/messages.service';
 import { UsersService } from '../users/users.service';
 import { RealtimeRegistryService } from './realtime-registry.service';
 
@@ -119,6 +119,7 @@ export class RealtimeGateway implements OnGatewayInit, OnGatewayConnection {
     message?: Awaited<ReturnType<MessagesService['create']>>['message'];
     deduplicated?: boolean;
     error?: string;
+    code?: 'CONTENT_CONFLICT';
   }> {
     try {
       const dto = await this.parseDto(SendMessageDto, payload);
@@ -131,6 +132,9 @@ export class RealtimeGateway implements OnGatewayInit, OnGatewayConnection {
       }
       return { ok: true, message: result.message, deduplicated: result.deduplicated };
     } catch (error: unknown) {
+      if (error instanceof MessageContentConflict) {
+        return { ok: false, code: 'CONTENT_CONFLICT', error: error.message };
+      }
       return { ok: false, error: this.errorMessage(error) };
     }
   }

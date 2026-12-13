@@ -10,7 +10,7 @@ import { MembersPanel } from '../components/MembersPanel';
 import { StatusNotice } from '../components/StatusNotice';
 import { chatsApi, getErrorMessage, messagesApi } from '../lib/api';
 import { mergeMessages } from '../lib/format';
-import { createMessengerSocket, joinChat, leaveChat, sendMessageWithRetry } from '../lib/socket';
+import { MessageContentConflict, createMessengerSocket, joinChat, leaveChat, sendMessageWithRetry } from '../lib/socket';
 import type {
   Chat,
   ChatAccessRevokedEvent,
@@ -169,7 +169,11 @@ function MessengerWorkspace({ user, token, logout }: MessengerWorkspaceProps) {
       if (activeChatRef.current === message.chatId) {
         setMessages((current) => {
           const withoutOptimisticCopy = message.clientMessageId
-            ? current.filter((item) => item.clientMessageId !== message.clientMessageId)
+            ? current.filter((item) => !(
+              'deliveryStatus' in item && item.deliveryStatus === 'sending' &&
+              item.sender.id === message.sender.id && item.clientMessageId === message.clientMessageId &&
+              item.content === message.content
+            ))
             : current;
           return mergeMessages(withoutOptimisticCopy, [message]);
         });
@@ -281,7 +285,7 @@ function MessengerWorkspace({ user, token, logout }: MessengerWorkspaceProps) {
     }
   }
 
-  async function sendMessage(content: string) {
+  async function sendMessage(content: string, replaceFailedId?: string) {
     const chatId = activeChatRef.current;
     const socket = socketRef.current;
     if (!chatId || !socket?.connected) {
@@ -299,21 +303,27 @@ function MessengerWorkspace({ user, token, logout }: MessengerWorkspaceProps) {
       clientMessageId,
       deliveryStatus: 'sending',
     };
-    setMessages((current) => mergeMessages(current, [pending]));
+    setMessages((current) => mergeMessages(
+      replaceFailedId ? current.filter((item) => item.id !== replaceFailedId) : current,
+      [pending],
+    ));
 
     try {
       const saved = await sendMessageWithRetry(socket, { chatId, content, clientMessageId });
       if (activeChatRef.current === chatId) {
         setMessages((current) => mergeMessages(
-          current.filter((message) => message.clientMessageId !== clientMessageId && message.id !== pending.id),
+          current.filter((message) => message.id !== pending.id),
           [saved],
         ));
       }
       updateLastMessage(saved);
     } catch (requestError) {
+      if (activeChatRef.current !== chatId) return;
+      const contentConflict = requestError instanceof MessageContentConflict;
       setMessages((current) => current.map((message) => message.id === pending.id
-        ? { ...pending, deliveryStatus: 'failed' }
+        ? { ...pending, deliveryStatus: 'failed', contentConflict }
         : message));
+      if (contentConflict) return;
       setNotice(requestError instanceof Error ? requestError.message : 'Не удалось отправить сообщение');
     }
   }
