@@ -25,6 +25,12 @@ export interface CreateMessageResult {
   deduplicated: boolean;
 }
 
+export class MessageContentConflict extends ConflictException {
+  constructor() {
+    super('С этим идентификатором уже отправлен другой текст');
+  }
+}
+
 @Injectable()
 export class MessagesService {
   constructor(
@@ -93,7 +99,7 @@ export class MessagesService {
     await this.chatsService.requireMembership(dto.chatId, userId);
     const existing = await this.findByClientId(userId, dto.clientMessageId);
     if (existing) {
-      this.requireSameChat(existing, dto.chatId);
+      this.requireMatchingRetry(existing, dto);
       return { message: this.toView(existing), deduplicated: true };
     }
 
@@ -115,7 +121,7 @@ export class MessagesService {
       if (!this.isUniqueViolation(error)) throw error;
       const duplicate = await this.findByClientId(userId, dto.clientMessageId);
       if (!duplicate) throw error;
-      this.requireSameChat(duplicate, dto.chatId);
+      this.requireMatchingRetry(duplicate, dto);
       return { message: this.toView(duplicate), deduplicated: true };
     }
   }
@@ -142,9 +148,10 @@ export class MessagesService {
     return typeof error === 'object' && error !== null && 'code' in error && error.code === '23505';
   }
 
-  private requireSameChat(message: Message, chatId: string): void {
-    if (message.chatId !== chatId) {
+  private requireMatchingRetry(message: Message, dto: SendMessageDto): void {
+    if (message.chatId !== dto.chatId) {
       throw new ConflictException('clientMessageId уже использован отправителем в другом чате');
     }
+    if (message.content !== dto.content) throw new MessageContentConflict();
   }
 }

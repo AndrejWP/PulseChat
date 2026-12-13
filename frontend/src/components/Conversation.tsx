@@ -1,6 +1,6 @@
 import { Fragment, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent, type UIEvent } from 'react';
 import { chatTitle, formatMessageTime, isSameSender } from '../lib/format';
-import type { Chat, Message, User, VisibleMessage } from '../types/api';
+import type { Chat, Message, PendingMessage, User, VisibleMessage } from '../types/api';
 import { Avatar } from './Avatar';
 import { ChevronUpIcon, CloseIcon, MessageIcon, SearchIcon, SendIcon, UsersIcon } from './Icons';
 import { Spinner } from './Spinner';
@@ -19,7 +19,7 @@ interface ConversationProps {
   searchLoading: boolean;
   membersPanelOpen: boolean;
   onLoadOlder: () => Promise<void>;
-  onSend: (content: string) => Promise<void>;
+  onSend: (content: string, replaceFailedId?: string) => Promise<void>;
   onSearch: (query: string) => Promise<void>;
   onClearSearch: () => void;
   onToggleMembers: () => void;
@@ -35,7 +35,7 @@ function dayLabel(value: string): string {
   return new Intl.DateTimeFormat('ru-RU', { day: 'numeric', month: 'long' }).format(date);
 }
 
-function isPending(message: VisibleMessage): message is VisibleMessage & { deliveryStatus: 'sending' | 'failed' } {
+function isPending(message: VisibleMessage): message is PendingMessage {
   return 'deliveryStatus' in message;
 }
 
@@ -252,6 +252,19 @@ export function Conversation({
                       <div className={`message-bubble ${deliveryStatus ? `message-bubble--${deliveryStatus}` : ''}`}>
                         {!own && <strong>{message.sender.username}</strong>}
                         <p>{message.content}</p>
+                        {isPending(message) && message.contentConflict && (
+                          <div className="message-conflict">
+                            <span role="alert">Под этим ID уже сохранён другой текст.</span>
+                            <button
+                              type="button"
+                              className="button button--soft button--small"
+                              disabled={socketStatus !== 'connected' || sending}
+                              onClick={() => void onSend(message.content, message.id)}
+                            >
+                              Отправить как новое
+                            </button>
+                          </div>
+                        )}
                         <footer>
                           <time>{formatMessageTime(message.createdAt)}</time>
                           {deliveryStatus === 'sending' && <span>отправка…</span>}

@@ -8,6 +8,8 @@ import type {
 
 const ACK_TIMEOUT_MS = 5_000;
 
+export class MessageContentConflict extends Error {}
+
 class AckTimeoutError extends Error {}
 
 export function createMessengerSocket(token: string): Socket {
@@ -57,6 +59,9 @@ export async function leaveChat(socket: Socket, chatId: string): Promise<void> {
 
 async function sendOnce(socket: Socket, payload: SendMessagePayload): Promise<Message> {
   const ack = await emitWithAck<SendMessagePayload, SendMessageAck>(socket, 'send_message', payload);
+  if (ack?.code === 'CONTENT_CONFLICT') {
+    throw new MessageContentConflict(ack.error);
+  }
   if (!ack?.ok || !ack.message) throw new Error(ack?.error || 'Сообщение не было сохранено');
   return ack.message;
 }

@@ -67,6 +67,7 @@ interface ChatAck {
 }
 
 interface SendMessageAck {
+  code?: string;
   ok: boolean;
   message?: MessageResponse;
   deduplicated?: boolean;
@@ -716,6 +717,112 @@ describe('PulseChat backend (e2e)', () => {
       });
     });
 
+    it('rejects changed content for the same key without a second event or write', async () => {
+      const alice = await register('alice');
+      const bob = await register('bob');
+      const chat = await createDirect(alice, bob.user.id);
+      const socket = await connectSocket(baseUrl, alice.accessToken);
+      sockets.push(socket);
+      const events: MessageResponse[] = [];
+      socket.on('message_created', (event) => events.push(event));
+      const payload = {
+        chatId: chat.id,
+        clientMessageId: randomUUID(),
+        content: '  Встреча в 15  ',
+      };
+      const first = await sendMessage(socket, payload);
+      expect(first.message?.content).toBe('Встреча в 15');
+      const changed = await sendMessage(socket, { ...payload, content: 'Встреча в 16' });
+      expect(changed).toEqual({ ok: false, code: 'CONTENT_CONFLICT', error: expect.any(String) });
+      const replay = await sendMessage(socket, { ...payload, content: 'Встреча в 15' });
+      expect(replay).toEqual({ ...first, deduplicated: true });
+      expect(events).toEqual([first.message]);
+      const rows = await database.query('SELECT content FROM messages WHERE chat_id = $1', [
+        chat.id,
+      ]);
+      expect(rows).toEqual([{ content: 'Встреча в 15' }]);
+    });
+
+    it('saves simultaneous identical sends once and publishes one event', async () => {
+      const alice = await register('alice');
+      const bob = await register('bob');
+      const chat = await createDirect(alice, bob.user.id);
+      const socket = await connectSocket(baseUrl, alice.accessToken);
+      sockets.push(socket);
+      const events: MessageResponse[] = [];
+      socket.on('message_created', (event) => events.push(event));
+      const payload = { chatId: chat.id, clientMessageId: randomUUID(), content: 'One message' };
+      const replies = await Promise.all([
+        sendMessage(socket, payload),
+        sendMessage(socket, payload),
+      ]);
+      expect(replies.map((reply) => reply.deduplicated).sort()).toEqual([false, true]);
+      expect(replies[0].message).toEqual(replies[1].message);
+      expect(events).toEqual([replies[0].message]);
+      const rows = await database.query('SELECT content FROM messages WHERE chat_id = $1', [
+        chat.id,
+      ]);
+      expect(rows).toEqual([{ content: payload.content }]);
+    });
+
+    it('keeps the first write when concurrent requests disagree on content', async () => {
+      const alice = await register('alice');
+      const bob = await register('bob');
+      const chat = await createDirect(alice, bob.user.id);
+      const socket = await connectSocket(baseUrl, alice.accessToken);
+      sockets.push(socket);
+      const key = { chatId: chat.id, clientMessageId: randomUUID() };
+      const events: MessageResponse[] = [];
+      socket.on('message_created', (event) => events.push(event));
+      const answers = await Promise.all(
+        ['Hello', 'hello'].map((content) => sendMessage(socket, { ...key, content })),
+      );
+      const winner = answers.find((ack) => ack.ok);
+      expect(winner?.deduplicated).toBe(false);
+      expect(answers.filter((ack) => !ack.ok)).toEqual([
+        { ok: false, code: 'CONTENT_CONFLICT', error: expect.any(String) },
+      ]);
+      expect(events).toEqual([winner?.message]);
+      const rows = await database.query('SELECT content FROM messages WHERE chat_id = $1', [
+        chat.id,
+      ]);
+      expect(rows).toEqual([{ content: winner?.message?.content }]);
+    });
+
+    it('isolates identical client IDs from different senders', async () => {
+      const alice = await register('alice');
+      const bob = await register('bob');
+      const chat = await createDirect(alice, bob.user.id);
+      const a = await connectSocket(baseUrl, alice.accessToken);
+      const b = await connectSocket(baseUrl, bob.accessToken);
+      sockets.push(a, b);
+      const key = { chatId: chat.id, clientMessageId: randomUUID() };
+      const first = await sendMessage(a, { ...key, content: 'A' });
+      const second = await sendMessage(b, { ...key, content: 'B' });
+      expect(first.message?.sender.id).toBe(alice.user.id);
+      expect(second.message?.sender.id).toBe(bob.user.id);
+      expect(second.deduplicated).toBe(false);
+      expect(second.message?.id).not.toBe(first.message?.id);
+    });
+
+    it('denies a retry after membership is revoked before comparing content', async () => {
+      const owner = await register('owner');
+      const member = await register('member');
+      const chat = await createGroup(owner, 'Test', [member.user.id]);
+      const socket = await connectSocket(baseUrl, member.accessToken);
+      sockets.push(socket);
+      const payload = { chatId: chat.id, clientMessageId: randomUUID(), content: 'First' };
+      expect((await sendMessage(socket, payload)).ok).toBe(true);
+      await request(app.getHttpServer())
+        .delete('/api/chats/' + chat.id + '/members/' + member.user.id)
+        .set('Authorization', bearer(owner))
+        .expect(204);
+      for (const content of ['First', 'Changed']) {
+        const ack = await sendMessage(socket, { ...payload, content });
+        expect(ack).toEqual({ ok: false, error: 'Нет доступа к этому чату' });
+      }
+    });
+
     it('returns a conflict ack when one clientMessageId is reused in another chat', async () => {
       const alice = await register('alice');
       const bob = await register('bob');
@@ -820,7 +927,7 @@ describe('PulseChat backend (e2e)', () => {
 
       const duplicateAck = await sendMessage(aliceSocket, {
         chatId: chat.id,
-        content: 'This retry must not overwrite the original',
+        content: 'Persist before broadcasting',
         clientMessageId,
       });
       await delay(100);

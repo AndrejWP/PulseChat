@@ -1166,6 +1166,13 @@ a:focus-visible {
   color: rgba(255, 255, 255, 0.67);
 }
 
+.message-conflict {
+  display: grid;
+  gap: 8px;
+  margin-top: 8px;
+  font-size: 12px;
+}
+
 .message-failed {
   color: #bf4242;
   font-weight: 750;
